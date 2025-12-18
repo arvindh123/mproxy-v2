@@ -1,0 +1,236 @@
+version: "1.0"
+
+# Admin API for hot config reload and metrics
+admin_api:
+  enabled: true
+  bind_address: "127.0.0.1:9091"
+  auth:
+    type: bearer
+    token: "secret-admin-token-change-me"
+
+# Metrics endpoint
+metrics:
+  enabled: true
+  bind_address: "127.0.0.1:9092"
+  path: "/metrics"
+
+# Built-in L4 plugins (compiled into mproxy)
+builtin_l4_plugins:
+  # TLS plugin
+  tls:
+    enabled: true
+    # This is global default config, can be overridden per listener
+    config:
+      min_version: "1.3"
+      max_version: "1.3"
+
+  # Proxy Protocol plugin
+  proxy_protocol:
+    enabled: true
+    config:
+      version: 2 # v1 or v2
+      timeout: "5s"
+
+  # IP Filter plugin (whitelist/blacklist)
+  ipfilter:
+    enabled: true
+    config:
+      mode: "whitelist" # or "blacklist"
+      whitelist:
+        - "192.168.0.0/16"
+        - "10.0.0.0/8"
+      blacklist: []
+
+  # Rate Limit plugin (IP-based with metrics)
+  ratelimit:
+    enabled: true
+    config:
+      algorithm: "token_bucket" # or "leaky_bucket"
+      requests_per_second: 10000
+      burst: 20000
+      # Per-IP tracking
+      per_ip: true
+      # Cleanup old IP entries after this duration
+      cleanup_interval: "5m"
+      # Rules for different IP ranges
+      rules:
+        - name: "trusted-network"
+          match:
+            source_ip:
+              - "192.168.1.0/24"
+          limit:
+            requests_per_second: 50000
+            burst: 100000
+        - name: "default"
+          match:
+            all: true
+          limit:
+            requests_per_second: 10000
+            burst: 20000
+
+# External WASM plugins (user-provided)
+wasm_plugins:
+  # Example L4 WASM plugin
+  custom_l4_filter:
+    enabled: false
+    type: "l4"
+    path: "./bin/plugins/wasm/l4-filter.wasm"
+    config:
+      custom_param: "value"
+
+  # Example protocol parser WASM plugin
+  mqtt_parser:
+    enabled: false
+    type: "protocol"
+    path: "./bin/plugins/wasm/mqtt-parser.wasm"
+
+  # Example handler WASM plugin
+  custom_handler:
+    enabled: false
+    type: "handler"
+    path: "./bin/plugins/wasm/custom-handler.wasm"
+
+# Upstream server pools
+upstreams:
+  mqtt-cluster:
+    strategy: "round-robin" # round-robin, least-conn, ip-hash
+    health_check:
+      enabled: true
+      interval: "30s"
+      timeout: "5s"
+      unhealthy_threshold: 3
+      healthy_threshold: 2
+    servers:
+      - address: "localhost:1883"
+        weight: 1
+        max_connections: 1000
+
+  http-backend:
+    strategy: "round-robin"
+    servers:
+      - address: "localhost:8080"
+        weight: 1
+
+# Listeners
+listeners:
+  # MQTT with full L4 plugin chain
+  - name: "mqtt-secure"
+    enabled: true
+    type: tcp
+    bind_address: "0.0.0.0:8883"
+
+    # L4 plugin chain (executed in order)
+    l4_chain:
+      - plugin: "proxy_protocol"
+        config:
+          timeout: "3s" # Override global config
+
+      - plugin: "tls"
+        config:
+          cert_file: "certs/server.crt"
+          key_file: "certs/server.key"
+          mtls:
+            enabled: true
+            ca_file: "certs/ca.crt"
+            verify_client: true
+
+      - plugin: "ipfilter"
+        config:
+          mode: "whitelist"
+          whitelist:
+            - "192.168.0.0/16"
+            - "10.0.0.0/8"
+            - "172.16.0.0/12"
+
+      - plugin: "ratelimit"
+        config:
+          requests_per_second: 5000 # Lower for this listener
+          burst: 10000
+          rules:
+            - name: "mqtt-premium"
+              match:
+                source_ip:
+                  - "192.168.100.0/24"
+              limit:
+                requests_per_second: 20000
+                burst: 40000
+            - name: "mqtt-default"
+              match:
+                all: true
+              limit:
+                requests_per_second: 5000
+                burst: 10000
+
+    # Protocol parser (not implemented - interface only)
+    protocol: "mqtt"
+
+    # Handler chain (not implemented - interface only)
+    handler_chain:
+      inbound: []
+      outbound: []
+
+    # Upstream
+    upstream: "mqtt-cluster"
+
+    # Listener settings
+    settings:
+      read_timeout: "60s"
+      write_timeout: "60s"
+      idle_timeout: "300s"
+      max_connections: 10000
+
+  # Plain MQTT without TLS
+  - name: "mqtt-plain"
+    enabled: true
+    type: tcp
+    bind_address: "0.0.0.0:1883"
+
+    l4_chain:
+      - plugin: "ipfilter"
+        config:
+          mode: "whitelist"
+          whitelist:
+            - "192.168.0.0/16"
+
+      - plugin: "ratelimit"
+        config:
+          requests_per_second: 10000
+          burst: 20000
+
+    protocol: "mqtt"
+    handler_chain:
+      inbound: []
+      outbound: []
+    upstream: "mqtt-cluster"
+
+  # HTTP with minimal plugins
+  - name: "http-proxy"
+    enabled: true
+    type: tcp
+    bind_address: "0.0.0.0:8080"
+
+    l4_chain:
+      - plugin: "ratelimit"
+        config:
+          requests_per_second: 50000
+          burst: 100000
+          per_ip: true
+
+    protocol: "http"
+    handler_chain:
+      inbound: []
+      outbound: []
+    upstream: "http-backend"
+
+  # MQTT behind load balancer (only proxy protocol)
+  - name: "mqtt-behind-lb"
+    enabled: false
+    type: tcp
+    bind_address: "0.0.0.0:1884"
+
+    l4_chain:
+      - plugin: "proxy_protocol"
+      - plugin: "ipfilter"
+
+    protocol: "mqtt"
+    upstream: "mqtt-cluster"
