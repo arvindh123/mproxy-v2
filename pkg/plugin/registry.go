@@ -77,6 +77,30 @@ func (r *Registry) RegisterBuiltinHandler(name string, plugin HandlerPlugin) {
 	r.builtinHandler[name] = plugin
 }
 
+// GetProtocolPlugin gets a built-in protocol plugin by name.
+func (r *Registry) GetProtocolPlugin(name string) (ProtocolPlugin, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if plugin, exists := r.builtinProtocol[name]; exists {
+		return plugin, nil
+	}
+
+	return nil, fmt.Errorf("protocol plugin not found: %s", name)
+}
+
+// GetHandlerPlugin gets a built-in handler plugin by name.
+func (r *Registry) GetHandlerPlugin(name string) (HandlerPlugin, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if plugin, exists := r.builtinHandler[name]; exists {
+		return plugin, nil
+	}
+
+	return nil, fmt.Errorf("handler plugin not found: %s", name)
+}
+
 // GetOrCreateL4Plugin gets or creates an L4 plugin instance for a listener
 func (r *Registry) GetOrCreateL4Plugin(listenerName, pluginName string, config map[string]interface{}) (L4Plugin, error) {
 	r.mu.Lock()
@@ -184,12 +208,40 @@ func (r *Registry) ListPlugins() map[string][]string {
 	}
 	result["builtin_l4"] = builtinL4
 
+	// Built-in protocol
+	builtinProtocol := make([]string, 0, len(r.builtinProtocol))
+	for name := range r.builtinProtocol {
+		builtinProtocol = append(builtinProtocol, name)
+	}
+	result["builtin_protocol"] = builtinProtocol
+
+	// Built-in middleware (handler chain)
+	builtinMiddleware := make([]string, 0, len(r.builtinHandler))
+	for name := range r.builtinHandler {
+		builtinMiddleware = append(builtinMiddleware, name)
+	}
+	result["builtin_middleware"] = builtinMiddleware
+
 	// WASM L4
 	wasmL4 := make([]string, 0, len(r.wasmL4))
 	for name := range r.wasmL4 {
 		wasmL4 = append(wasmL4, name)
 	}
 	result["wasm_l4"] = wasmL4
+
+	// WASM protocol
+	wasmProtocol := make([]string, 0, len(r.wasmProtocol))
+	for name := range r.wasmProtocol {
+		wasmProtocol = append(wasmProtocol, name)
+	}
+	result["wasm_protocol"] = wasmProtocol
+
+	// WASM middleware (handler chain)
+	wasmMiddleware := make([]string, 0, len(r.wasmHandler))
+	for name := range r.wasmHandler {
+		wasmMiddleware = append(wasmMiddleware, name)
+	}
+	result["wasm_middleware"] = wasmMiddleware
 
 	return result
 }

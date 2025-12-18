@@ -89,14 +89,30 @@ type ProtocolPlugin interface {
 	Detect(data []byte) (confidence float32, err error)
 }
 
+// UpstreamReusePolicy indicates whether upstream connections can be reused between clients.
+// Only use reuse when the protocol parser can guarantee message boundaries and cleanup.
+type UpstreamReusePolicy interface {
+	UpstreamReuseAllowed() bool
+}
+
 // Connection wraps a network connection with context
 type Connection struct {
 	Conn         net.Conn
+	PacketConn   net.PacketConn
 	RemoteAddr   net.Addr
 	LocalAddr    net.Addr
+	ListenerName string
+	Network      string
+	Protocol     string
 	Metadata     map[string]interface{}
 	UpstreamPool UpstreamPool
 	BufferPool   BufferPool
+	L4Plugins    []L4Plugin
+	HandlerChain *HandlerChain
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+	IdleTimeout  time.Duration
+	BufferSize   int
 }
 
 // UpstreamPool manages upstream connections
@@ -122,6 +138,12 @@ type HandlerPlugin interface {
 
 	// HandleOutbound processes outbound messages (upstream -> client)
 	HandleOutbound(ctx context.Context, msg *Message) (*Message, error)
+}
+
+// HandlerChain groups inbound and outbound middleware.
+type HandlerChain struct {
+	Inbound  []HandlerPlugin
+	Outbound []HandlerPlugin
 }
 
 // Message represents a protocol message

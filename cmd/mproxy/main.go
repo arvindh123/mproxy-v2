@@ -12,10 +12,11 @@ import (
 	"github.com/arvindh123/mproxy-v2/pkg/config"
 	"github.com/arvindh123/mproxy-v2/pkg/listener"
 	"github.com/arvindh123/mproxy-v2/pkg/plugin"
-	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/ipfilter"
-	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/proxyprotocol"
-	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/ratelimit"
-	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/tls"
+	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/l4/ipfilter"
+	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/l4/proxyprotocol"
+	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/l4/ratelimit"
+	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/l4/tls"
+	"github.com/arvindh123/mproxy-v2/pkg/plugin/builtin/protocol/raw"
 )
 
 var (
@@ -45,6 +46,10 @@ func main() {
 	registry.RegisterBuiltinL4("ipfilter", ipfilter.New)
 	registry.RegisterBuiltinL4("ratelimit", ratelimit.New)
 	log.Println("✅ Built-in plugins registered: tls, proxy_protocol, ipfilter, ratelimit")
+
+	// Register built-in protocol parsers
+	registry.RegisterBuiltinProtocol("raw", raw.New())
+	log.Println("✅ Built-in protocol parsers registered: raw")
 
 	// Create listener manager
 	listenerMgr := listener.NewManager(cfg, registry)

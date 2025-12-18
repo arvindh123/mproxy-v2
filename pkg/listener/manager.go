@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 
 	"github.com/arvindh123/mproxy-v2/pkg/config"
 	"github.com/arvindh123/mproxy-v2/pkg/plugin"
+	"github.com/arvindh123/mproxy-v2/pkg/upstream"
 )
 
 type Manager struct {
@@ -66,10 +68,60 @@ func (m *Manager) createListener(ctx context.Context, cfg *config.ListenerConfig
 		log.Printf("[Listener] %s: Loaded plugin %s", cfg.Name, pluginRef.Plugin)
 	}
 
+	protocolName := strings.TrimSpace(cfg.Protocol)
+	if protocolName == "" {
+		protocolName = "raw"
+	}
+	protocolPlugin, err := m.registry.GetProtocolPlugin(protocolName)
+	effectiveProtocol := protocolName
+	if err != nil && protocolName != "" && protocolName != "raw" {
+		log.Printf("[Listener] %s: Protocol %s not found, falling back to raw", cfg.Name, protocolName)
+		protocolPlugin, err = m.registry.GetProtocolPlugin("raw")
+		effectiveProtocol = "raw"
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to load protocol plugin %s: %w", protocolName, err)
+	}
+
+	handlerChain, err := m.buildHandlerChain(cfg.HandlerChain)
+	if err != nil {
+		return nil, err
+	}
+
+	upstreamCfg, exists := m.config.Upstreams[cfg.Upstream]
+	if !exists {
+		return nil, fmt.Errorf("upstream %s not found", cfg.Upstream)
+	}
+
+	servers := make([]string, 0, len(upstreamCfg.Servers))
+	for _, server := range upstreamCfg.Servers {
+		servers = append(servers, server.Address)
+	}
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("upstream %s has no servers", cfg.Upstream)
+	}
+
+	network := strings.ToLower(cfg.Type)
+	if network != "udp" {
+		network = "tcp"
+	}
+	poolMode := upstream.ModeDedicated
+	if policy, ok := protocolPlugin.(plugin.UpstreamReusePolicy); ok && policy.UpstreamReuseAllowed() {
+		poolMode = upstream.ModeForProtocol(effectiveProtocol)
+	}
+	upstreamPool := upstream.NewPool(network, servers, poolMode)
+
+	bufferPool := newFixedBufferPool(cfg.Settings.GetBufferSize())
+
 	return &Listener{
-		name:      cfg.Name,
-		config:    cfg,
-		l4Plugins: l4Plugins,
+		name:         cfg.Name,
+		config:       cfg,
+		l4Plugins:    l4Plugins,
+		protocol:     protocolPlugin,
+		handlerChain: handlerChain,
+		upstreamPool: upstreamPool,
+		bufferPool:   bufferPool,
+		network:      network,
 	}, nil
 }
 
@@ -84,20 +136,33 @@ func (m *Manager) StopAll() {
 }
 
 type Listener struct {
-	name        string
-	config      *config.ListenerConfig
-	l4Plugins   []plugin.L4Plugin
-	netListener net.Listener
+	name         string
+	config       *config.ListenerConfig
+	l4Plugins    []plugin.L4Plugin
+	protocol     plugin.ProtocolPlugin
+	handlerChain *plugin.HandlerChain
+	upstreamPool plugin.UpstreamPool
+	bufferPool   plugin.BufferPool
+	network      string
+	netListener  net.Listener
+	packetConn   net.PacketConn
 }
 
 func (l *Listener) Start(ctx context.Context) error {
+	if l.network == "udp" {
+		return l.startUDP(ctx)
+	}
+	return l.startTCP(ctx)
+}
+
+func (l *Listener) startTCP(ctx context.Context) error {
 	var err error
 	l.netListener, err = net.Listen("tcp", l.config.BindAddress)
 	if err != nil {
 		return fmt.Errorf("failed to listen: %w", err)
 	}
 
-	log.Printf("[Listener] %s: Accepting connections on %s", l.name, l.config.BindAddress)
+	log.Printf("[Listener] %s: Accepting TCP connections on %s", l.name, l.config.BindAddress)
 
 	for {
 		select {
@@ -112,20 +177,52 @@ func (l *Listener) Start(ctx context.Context) error {
 			continue
 		}
 
-		go l.handleConnection(ctx, conn)
+		go l.handleTCPConnection(ctx, conn)
 	}
 }
 
-func (l *Listener) handleConnection(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
+func (l *Listener) startUDP(ctx context.Context) error {
+	var err error
+	l.packetConn, err = net.ListenPacket("udp", l.config.BindAddress)
+	if err != nil {
+		return fmt.Errorf("failed to listen: %w", err)
+	}
 
+	log.Printf("[Listener] %s: Accepting UDP packets on %s", l.name, l.config.BindAddress)
+
+	conn := &plugin.Connection{
+		PacketConn:   l.packetConn,
+		LocalAddr:    l.packetConn.LocalAddr(),
+		ListenerName: l.name,
+		Network:      l.network,
+		Protocol:     l.protocol.Name(),
+		UpstreamPool: l.upstreamPool,
+		BufferPool:   l.bufferPool,
+		L4Plugins:    l.l4Plugins,
+		HandlerChain: l.handlerChain,
+		ReadTimeout:  l.config.Settings.GetReadTimeout(),
+		WriteTimeout: l.config.Settings.GetWriteTimeout(),
+		IdleTimeout:  l.config.Settings.GetIdleTimeout(),
+		BufferSize:   l.config.Settings.GetBufferSize(),
+	}
+
+	if err := l.protocol.Parse(ctx, conn); err != nil {
+		log.Printf("[Listener] %s: UDP protocol error: %v", l.name, err)
+		return err
+	}
+
+	return nil
+}
+
+func (l *Listener) handleTCPConnection(ctx context.Context, conn net.Conn) {
 	remoteAddr := conn.RemoteAddr()
+	localAddr := conn.LocalAddr()
 	log.Printf("[Listener] %s: New connection from %s", l.name, remoteAddr)
 
 	// Execute L4 plugin chain
 	for _, p := range l.l4Plugins {
 		// Check decision
-		decision := p.OnConnect(ctx, remoteAddr, conn.LocalAddr())
+		decision := p.OnConnect(ctx, remoteAddr, localAddr)
 		if decision == plugin.DecisionReject {
 			log.Printf("[Listener] %s: Connection rejected by %s", l.name, p.Name())
 			return
@@ -140,25 +237,62 @@ func (l *Listener) handleConnection(ctx context.Context, conn net.Conn) {
 		conn = wrappedConn
 	}
 
-	// TODO: Protocol parsing
-	log.Printf("[Listener] %s: Protocol parsing not implemented - forwarding to upstream", l.name)
-
-	// TODO: Forward to upstream
-	// For now, just echo back (demo)
-	buf := make([]byte, 4096)
-	for {
-		n, err := conn.Read(buf)
-		if err != nil {
-			break
-		}
-		conn.Write(buf[:n])
+	protocolConn := &plugin.Connection{
+		Conn:         conn,
+		RemoteAddr:   remoteAddr,
+		LocalAddr:    localAddr,
+		ListenerName: l.name,
+		Network:      l.network,
+		Protocol:     l.protocol.Name(),
+		UpstreamPool: l.upstreamPool,
+		BufferPool:   l.bufferPool,
+		L4Plugins:    l.l4Plugins,
+		HandlerChain: l.handlerChain,
+		ReadTimeout:  l.config.Settings.GetReadTimeout(),
+		WriteTimeout: l.config.Settings.GetWriteTimeout(),
+		IdleTimeout:  l.config.Settings.GetIdleTimeout(),
+		BufferSize:   l.config.Settings.GetBufferSize(),
 	}
 
-	log.Printf("[Listener] %s: Connection closed from %s", l.name, remoteAddr)
+	if err := l.protocol.Parse(ctx, protocolConn); err != nil {
+		log.Printf("[Listener] %s: Protocol error: %v", l.name, err)
+	}
 }
 
 func (l *Listener) Stop() {
 	if l.netListener != nil {
 		l.netListener.Close()
 	}
+	if l.packetConn != nil {
+		l.packetConn.Close()
+	}
+}
+
+func (m *Manager) buildHandlerChain(cfg *config.HandlerChainConfig) (*plugin.HandlerChain, error) {
+	if cfg == nil {
+		return &plugin.HandlerChain{}, nil
+	}
+
+	inbound := make([]plugin.HandlerPlugin, 0, len(cfg.Inbound))
+	for _, name := range cfg.Inbound {
+		handler, err := m.registry.GetHandlerPlugin(name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load inbound handler %s: %w", name, err)
+		}
+		inbound = append(inbound, handler)
+	}
+
+	outbound := make([]plugin.HandlerPlugin, 0, len(cfg.Outbound))
+	for _, name := range cfg.Outbound {
+		handler, err := m.registry.GetHandlerPlugin(name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load outbound handler %s: %w", name, err)
+		}
+		outbound = append(outbound, handler)
+	}
+
+	return &plugin.HandlerChain{
+		Inbound:  inbound,
+		Outbound: outbound,
+	}, nil
 }

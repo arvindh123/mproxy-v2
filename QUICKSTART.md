@@ -115,8 +115,9 @@ Current implementation:
 - ✅ IP filtering (whitelist/blacklist)
 - ✅ TLS/mTLS termination
 - ✅ Proxy Protocol v1/v2
+- ✅ Raw passthrough protocol parser (TCP/UDP) with upstream forwarding
 - ✅ Admin API for hot config updates
-- 🚧 Protocol parsers (interface ready, implement MQTT/HTTP/etc.)
+- 🚧 Protocol-aware parsers (MQTT/HTTP/etc.)
 - 🚧 Handler plugins (interface ready)
 - 🚧 WASM plugin loader (structure ready)
 

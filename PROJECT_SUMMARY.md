@@ -5,30 +5,32 @@
 ### Core Infrastructure
 - ✅ Configuration loading from YAML with validation
 - ✅ Plugin registry for built-in and WASM plugins
-- ✅ Listener manager with TCP support
+- ✅ Listener manager with TCP/UDP support
 - ✅ Connection handling with L4 plugin chain execution
+- ✅ TCP/UDP upstream forwarding via raw passthrough protocol parser
+- ✅ Protocol-aware upstream policy (dedicated vs reuse)
 - ✅ Admin API with authentication
 
 ### Built-in L4 Plugins (All Support Hot Reload!)
-1. **TLS Plugin** (`pkg/plugin/builtin/tls/`)
+1. **TLS Plugin** (`pkg/plugin/builtin/l4/tls/`)
    - TLS 1.0-1.3 support
    - mTLS (mutual TLS) with client certificate verification
    - Per-listener configuration
    - Hot reload of TLS config
 
-2. **Proxy Protocol Plugin** (`pkg/plugin/builtin/proxyprotocol/`)
+2. **Proxy Protocol Plugin** (`pkg/plugin/builtin/l4/proxyprotocol/`)
    - PROXY protocol v1 and v2 support
    - Extracts real client IP from load balancer
    - Configurable timeout
    - Per-listener configuration
 
-3. **IP Filter Plugin** (`pkg/plugin/builtin/ipfilter/`)
+3. **IP Filter Plugin** (`pkg/plugin/builtin/l4/ipfilter/`)
    - Whitelist and blacklist modes
    - CIDR notation support
    - Hot reload of IP lists
    - Per-listener configuration
 
-4. **Rate Limit Plugin** (`pkg/plugin/builtin/ratelimit/`)
+4. **Rate Limit Plugin** (`pkg/plugin/builtin/l4/ratelimit/`)
    - Token bucket algorithm
    - Per-IP rate limiting
    - Rule-based rate limits (different limits for different IP ranges)
@@ -54,14 +56,14 @@
 ## What's Not Implemented (TODO) 🚧
 
 ### Protocol Parsers
-- Interface defined in `pkg/protocol/protocol.go`
-- Need to implement:
+- Raw passthrough parser implemented in `pkg/plugin/builtin/protocol/raw/`
+- Protocol-aware parsers still needed:
   - MQTT packet parsing
   - HTTP request/response parsing
   - CoAP message parsing
   - Custom protocol support
 
-### Handler Plugins
+### Middleware Plugins (Handler Chain)
 - Interface defined in `pkg/handler/handler.go`
 - Need to implement:
   - AuthN (authentication)
@@ -78,10 +80,10 @@
   - Dynamic load/unload/reload
 
 ### Upstream
-- Interface defined in `pkg/upstream/pool.go`
-- Need to implement:
+- Minimal round-robin dialer implemented in `pkg/upstream/pool.go`
+- Protocol-aware connection mode selection (dedicated vs reuse)
+- Still needed for production:
   - Connection pooling
-  - Load balancing strategies
   - Health checking
   - Circuit breaker
 
@@ -96,15 +98,19 @@ mproxy/
 │   │   ├── interface.go            # Plugin interfaces ✅
 │   │   ├── registry.go             # Plugin registry ✅
 │   │   └── builtin/
-│   │       ├── tls/                # TLS plugin ✅
-│   │       ├── proxyprotocol/      # Proxy protocol ✅
-│   │       ├── ipfilter/           # IP filter ✅
-│   │       └── ratelimit/          # Rate limit with metrics ✅
+│   │       ├── l4/
+│   │       │   ├── tls/            # TLS plugin ✅
+│   │       │   ├── proxyprotocol/  # Proxy protocol ✅
+│   │       │   ├── ipfilter/       # IP filter ✅
+│   │       │   └── ratelimit/      # Rate limit with metrics ✅
+│   │       ├── protocol/           # Built-in protocol parsers (raw passthrough)
+│   │       │   └── raw/            # Raw passthrough parser ✅
+│   │       └── middleware/         # Built-in message processors (none yet)
 │   ├── api/admin.go                # Admin API ✅
 │   ├── listener/manager.go         # Listener manager ✅
 │   ├── protocol/protocol.go        # Protocol interface 🚧
 │   ├── handler/handler.go          # Handler interface 🚧
-│   └── upstream/pool.go            # Upstream interface 🚧
+│   └── upstream/pool.go            # Upstream dialer (minimal) ✅
 ├── config.yaml                     # Example config ✅
 ├── README.md                       # Documentation ✅
 ├── QUICKSTART.md                   # Quick start guide ✅

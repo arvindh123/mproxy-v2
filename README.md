@@ -6,7 +6,9 @@ A high-performance, pluggable multi-protocol proxy with dynamic configuration an
 
 - ✅ **Built-in L4 Plugins**: TLS, Proxy Protocol, IP Filter, Rate Limiting
 - ✅ **Hot Config Reload**: Change plugin configs without restart
-- ✅ **WASM Plugin Support**: User-provided plugins for L4, Protocol Parsers, Handlers
+- ✅ **TCP/UDP Upstream Forwarding**: Raw passthrough parser with middleware chain
+- ✅ **Protocol-Aware Upstream Policy**: Dedicated connections for stateful protocols; reuse when parser supports
+- ✅ **WASM Plugin Support**: User-provided plugins for L4, Protocol Parsers, Middleware (handler chain)
 - ✅ **Dynamic Plugin Loading**: Load/unload/reload WASM plugins at runtime
 - ✅ **Per-Listener Configuration**: Different configs for same plugin per listener
 - ✅ **Metrics & Monitoring**: Real-time plugin metrics and statistics
@@ -70,12 +72,12 @@ curl -X PUT http://localhost:9091/api/v1/plugins/l4/ratelimit/config \
 ┌─────────────────────────────────────────────────────────┐
 │ Protocol Parser (WASM Plugin)                           │
 │ • Parse MQTT/HTTP/CoAP/Custom Protocol                  │
-│ • Extract messages for handler chain                    │
+│ • Extract messages for middleware (handler) chain       │
 └─────────────────────────────────────────────────────────┘
                          ↓
 ┌─────────────────────────────────────────────────────────┐
-│ Handler Plugin Chain (WASM)                             │
-│ • AuthN → AuthZ → Transform → Forward                  │
+│ Middleware (Handler) Plugin Chain (WASM)                │
+│ • AuthN → AuthZ → Transform → Forward                   │
 └─────────────────────────────────────────────────────────┘
                          ↓
                    Upstream Server
@@ -92,15 +94,19 @@ mproxy/
 │   ├── listener/            # TCP/UDP listener manager
 │   ├── plugin/              # Plugin system
 │   │   ├── builtin/         # Built-in plugins
-│   │   │   ├── tls/
-│   │   │   ├── proxyprotocol/
-│   │   │   ├── ipfilter/
-│   │   │   └── ratelimit/
+│   │   │   ├── l4/
+│   │   │   │   ├── tls/
+│   │   │   │   ├── proxyprotocol/
+│   │   │   │   ├── ipfilter/
+│   │   │   │   └── ratelimit/
+│   │   │   ├── protocol/    # Built-in protocol parsers (raw passthrough)
+│   │   │   │   └── raw/      # Raw passthrough parser (TCP/UDP)
+│   │   │   └── middleware/  # Built-in message processors (none yet)
 │   │   ├── wasm/            # WASM plugin loader
 │   │   └── registry.go      # Plugin registry
 │   ├── protocol/            # Protocol parser interface
-│   ├── handler/             # Handler interface
-│   ├── upstream/            # Upstream connection pool
+│   ├── handler/             # Handler interface (middleware chain)
+│   ├── upstream/            # Upstream dialer/pool
 │   ├── metrics/             # Metrics collection
 │   └── api/                 # Admin HTTP API
 ├── wasm-examples/           # Example WASM plugins
@@ -115,6 +121,10 @@ mproxy/
 ## Configuration
 
 See `config.yaml` for full example.
+
+## Protocol-Aware Upstream Policy
+
+`listeners[].protocol` selects the upstream mode. Stateful streaming protocols (MQTT, NATS, AMQP, WebSocket) use dedicated upstream connections, while request/response protocols can opt into reuse when their protocol parser supports safe boundaries. The raw passthrough parser always enforces dedicated connections to avoid cross-client leakage.
 
 ## Admin API Endpoints
 
